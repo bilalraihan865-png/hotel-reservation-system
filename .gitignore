@@ -1,0 +1,7 @@
+# Isi sendiri bila kredensial database diubah agar tidak ikut ter-commit:
+# config/database.php
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
