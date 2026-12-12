@@ -1,5 +1,18 @@
 <?php
 require_once __DIR__ . '/../../includes/functions.php';
+
+if (!function_exists('status_kamar')) {
+    /**
+     * Mengubah status ketersediaan kamar menjadi:
+     * - true  => 'Ada'
+     * - false => 'Kosong'
+     */
+    function status_kamar(bool $ada): string
+    {
+        return $ada ? 'Ada' : 'Kosong';
+    }
+}
+
 $kamar = daftar_kamar();
 page_header('Daftar Kamar', 'kamar');
 ?>
@@ -173,7 +186,7 @@ page_header('Daftar Kamar', 'kamar');
 <div class="page-head">
   <div>
     <h1>Daftar Kamar</h1>
-    <p class="muted">Status dihitung dari reservasi aktif yang mencakup hari ini. Kamar berstatus <strong>Terisi</strong> tetap bisa dipesan untuk tanggal lain.</p>
+    <p class="muted">Status dihitung dari reservasi aktif yang mencakup hari ini. Kamar berstatus <strong>Ada</strong> tetap bisa dipesan untuk tanggal lain.</p>
   </div>
   <div class="muted" id="resultCount">Menampilkan <?= count($kamar) ?> kamar</div>
 </div>
@@ -190,22 +203,23 @@ page_header('Daftar Kamar', 'kamar');
   </div>
   <div class="filter-group" role="group" aria-label="Filter status kamar">
     <button type="button" class="filter-btn active" data-status="all">Semua</button>
-    <button type="button" class="filter-btn" data-status="tersedia">Tersedia</button>
-    <button type="button" class="filter-btn" data-status="terisi">Terisi</button>
+    <button type="button" class="filter-btn" data-status="kosong">Kosong</button>
+    <button type="button" class="filter-btn" data-status="ada">Ada</button>
   </div>
 </div>
 
 <div class="cards" id="kamarList">
 <?php foreach ($kamar as $k): ?>
   <?php
-    $terisi = !empty($k['terisi']);
-    $statusKey = $terisi ? 'terisi' : 'tersedia';
+    $ada = !empty($k['terisi']);
+    $labelStatus = status_kamar($ada);
+    $statusKey = $ada ? 'ada' : 'kosong';
     $nomor = (string)$k['nomor_kamar'];
     $tipe = (string)$k['tipe'];
     $fasilitas = trim((string)$k['fasilitas']) !== '' ? $k['fasilitas'] : 'Fasilitas standar';
   ?>
   <article
-    class="card <?= $terisi ? 'is-occupied' : 'is-available' ?>"
+    class="card <?= $ada ? 'is-occupied' : 'is-available' ?>"
     data-status="<?= $statusKey ?>"
     data-nomor="<?= e(mb_strtolower($nomor)) ?>"
     data-tipe="<?= e(mb_strtolower($tipe)) ?>"
@@ -216,9 +230,9 @@ page_header('Daftar Kamar', 'kamar');
           <h3>Kamar <?= e($nomor) ?></h3>
           <p class="room-sub"><?= e($tipe) ?></p>
         </div>
-        <span class="badge <?= $terisi ? 'bad' : 'ok' ?>">
+        <span class="badge <?= $ada ? 'bad' : 'ok' ?>">
           <span class="dot" aria-hidden="true"></span>
-          <?= $terisi ? 'Terisi' : 'Tersedia' ?>
+          <?= e($labelStatus) ?>
         </span>
       </div>
 
@@ -228,15 +242,15 @@ page_header('Daftar Kamar', 'kamar');
       </div>
 
       <p class="fasilitas-box"><strong>Fasilitas:</strong> <?= e($fasilitas) ?></p>
-      <p class="status-note <?= $terisi ? 'bad' : 'ok' ?>">
-        <?= $terisi ? 'Sedang ditempati hari ini (bisa dipesan tanggal lain)' : 'Kosong &amp; siap dipesan hari ini' ?>
+      <p class="status-note <?= $ada ? 'bad' : 'ok' ?>">
+        <?= $ada ? 'Ada reservasi aktif hari ini (bisa dipesan tanggal lain)' : 'Kosong &amp; siap dipesan hari ini' ?>
       </p>
     </div>
 
     <div class="card-footer">
       <p class="price"><?= rupiah($k['harga_per_malam']) ?> <small>/ malam</small></p>
       <a class="btn" href="<?= BASE_URL ?>/modules/reservasi/tambah.php?kamar=<?= (int)$k['id'] ?>">
-        <?= $terisi ? 'Pesan Tanggal Lain' : 'Pesan Kamar' ?>
+        <?= $ada ? 'Pesan Tanggal Lain' : 'Pesan Kamar' ?>
       </a>
     </div>
   </article>
