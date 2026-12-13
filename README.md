@@ -30,5 +30,3 @@ Teknologi: PHP Native (PDO), MySQL, HTML, CSS, JavaScript. Tanpa framework.
 4. Pesan kamar 102 pada tanggal yang tidak beririsan: harus berhasil.
 5. **Data Reservasi**: klik Batalkan, konfirmasi; status menjadi Dibatalkan.
 6. Buka **Daftar Kamar** lagi: kamar 101 (reservasi demo yang berjalan hari ini) berubah menjadi Tersedia setelah dibatalkan.
-
-Demonstrasi perubahan sementara untuk pengujian git revert.
