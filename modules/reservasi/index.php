@@ -14,7 +14,15 @@ $sql = "
         r.check_in DESC,
         r.id DESC
 ";
-$rows = db()->query($sql)->fetchAll();
+
+$res = db()->query($sql);
+if (!$res) {
+    error_log('Query reservasi gagal: ' . db()->error);
+    die('Gagal mengambil data reservasi.');
+}
+
+$rows = $res->fetch_all(MYSQLI_ASSOC);
+$res->free();
 
 // Hitung malam, total, validasi tanggal, dan deteksi bentrok periode antar reservasi aktif
 $items = [];
@@ -251,7 +259,7 @@ page_header('Data Reservasi', 'reservasi');
           <td>
             <?= e(tgl($it['out_str'])) ?>
             <?php if (!$it['tanggal_valid']): ?>
-              <span class="pill-err">Check-out harus &gt; Check-in</span>
+              <span class="pill-err">Check-out harus lebih besar dari Check-in</span>
             <?php endif; ?>
           </td>
           <td>

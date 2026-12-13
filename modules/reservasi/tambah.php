@@ -4,43 +4,91 @@ $errors = [];
 $in = ['nama' => '', 'kamar' => (int)($_GET['kamar'] ?? 0), 'in' => '', 'out' => ''];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $in = ['nama' => trim($_POST['nama_tamu'] ?? ''), 'kamar' => (int)($_POST['kamar_id'] ?? 0),
-           'in' => $_POST['check_in'] ?? '', 'out' => $_POST['check_out'] ?? ''];
+    $in = [
+        'nama'  => trim((string)($_POST['nama_tamu'] ?? '')),
+        'kamar' => (int)($_POST['kamar_id'] ?? 0),
+        'in'    => (string)($_POST['check_in'] ?? ''),
+        'out'   => (string)($_POST['check_out'] ?? ''),
+    ];
 
     // Validasi sisi server (tidak bergantung pada JavaScript)
-    if (mb_strlen($in['nama']) < 3 || mb_strlen($in['nama']) > 100) $errors[] = 'Nama tamu harus 3 sampai 100 karakter.';
-    if ($in['kamar'] <= 0) $errors[] = 'Pilih kamar terlebih dahulu.';
-    $okIn = valid_date($in['in']); $okOut = valid_date($in['out']);
-    if (!$okIn) $errors[] = 'Tanggal check-in tidak valid.';
-    if (!$okOut) $errors[] = 'Tanggal check-out tidak valid.';
-    if ($okIn && $in['in'] < date('Y-m-d')) $errors[] = 'Tanggal check-in tidak boleh di masa lalu.';
-    if ($okIn && $okOut && $in['out'] <= $in['in']) $errors[] = 'Tanggal check-out harus setelah check-in.';
+    if (mb_strlen($in['nama']) < 3 || mb_strlen($in['nama']) > 100) {
+        $errors[] = 'Nama tamu harus 3 sampai 100 karakter.';
+    }
+    if ($in['kamar'] <= 0) {
+        $errors[] = 'Pilih kamar terlebih dahulu.';
+    }
+    $okIn = valid_date($in['in']);
+    $okOut = valid_date($in['out']);
+    if (!$okIn) {
+        $errors[] = 'Tanggal check-in tidak valid.';
+    }
+    if (!$okOut) {
+        $errors[] = 'Tanggal check-out tidak valid.';
+    }
+    if ($okIn && $in['in'] < date('Y-m-d')) {
+        $errors[] = 'Tanggal check-in tidak boleh di masa lalu.';
+    }
+    if ($okIn && $okOut && $in['out'] <= $in['in']) {
+        $errors[] = 'Tanggal check-out harus setelah check-in.';
+    }
 
     if (!$errors) {
-        $pdo = db();
+        $mysqli = db();
+        $inTx = false;
+
         try {
-            $pdo->beginTransaction();
+            $mysqli->begin_transaction();
+            $inTx = true;
+
             // Kunci baris kamar agar dua pemesanan bersamaan tidak lolos bentrok
-            $st = $pdo->prepare('SELECT harga_per_malam FROM kamar WHERE id = ? FOR UPDATE');
-            $st->execute([$in['kamar']]);
-            $harga = $st->fetchColumn();
-            if ($harga === false) {
+            $st = $mysqli->prepare('SELECT harga_per_malam FROM kamar WHERE id = ? FOR UPDATE');
+            if (!$st) {
+                throw new RuntimeException('Gagal menyiapkan query kamar: ' . $mysqli->error);
+            }
+            $st->bind_param('i', $in['kamar']);
+            $st->execute();
+            $resKamar = $st->get_result();
+            $rowKamar = $resKamar ? $resKamar->fetch_assoc() : null;
+            $st->close();
+
+            if ($rowKamar === null) {
                 $errors[] = 'Kamar tidak ditemukan.';
-                $pdo->rollBack();
+                $mysqli->rollback();
+                $inTx = false;
             } elseif (ada_bentrok($in['kamar'], $in['in'], $in['out'])) {
                 $errors[] = 'Kamar sudah dipesan pada tanggal tersebut. Pilih tanggal atau kamar lain.';
-                $pdo->rollBack();
+                $mysqli->rollback();
+                $inTx = false;
             } else {
+                $harga = (float)$rowKamar['harga_per_malam'];
                 $malam = jumlah_malam($in['in'], $in['out']);
-                $pdo->prepare('INSERT INTO reservasi (kamar_id, nama_tamu, check_in, check_out, jumlah_malam, total_biaya) VALUES (?,?,?,?,?,?)')
-                    ->execute([$in['kamar'], $in['nama'], $in['in'], $in['out'], $malam, $harga * $malam]);
-                $id = $pdo->lastInsertId();
-                $pdo->commit();
+                $total = $harga * $malam;
+
+                $stIns = $mysqli->prepare(
+                    'INSERT INTO reservasi (kamar_id, nama_tamu, check_in, check_out, jumlah_malam, total_biaya) VALUES (?, ?, ?, ?, ?, ?)'
+                );
+                if (!$stIns) {
+                    throw new RuntimeException('Gagal menyiapkan query insert: ' . $mysqli->error);
+                }
+                $stIns->bind_param('isssid', $in['kamar'], $in['nama'], $in['in'], $in['out'], $malam, $total);
+                if (!$stIns->execute()) {
+                    throw new RuntimeException('Gagal menyimpan reservasi: ' . $stIns->error);
+                }
+                $stIns->close();
+
+                $id = (int)$mysqli->insert_id;
+                $mysqli->commit();
+                $inTx = false;
+
                 flash('success', 'Reservasi berhasil dibuat.');
                 redirect('/modules/reservasi/tambah.php?id=' . $id);
             }
         } catch (Throwable $ex) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
+            error_log($ex->getMessage());
+            if ($inTx) {
+                $mysqli->rollback();
+            }
             $errors[] = 'Terjadi kesalahan saat menyimpan reservasi.';
         }
     }
@@ -49,10 +97,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Ringkasan reservasi yang baru dibuat
 $baru = null;
 if (isset($_GET['id'])) {
-    $st = db()->prepare('SELECT r.*, k.nomor_kamar, k.tipe, k.harga_per_malam FROM reservasi r JOIN kamar k ON k.id=r.kamar_id WHERE r.id=?');
-    $st->execute([(int)$_GET['id']]);
-    $baru = $st->fetch() ?: null;
+    $idBaru = (int)$_GET['id'];
+    $stBaru = db()->prepare(
+        'SELECT r.*, k.nomor_kamar, k.tipe, k.harga_per_malam
+         FROM reservasi r
+         JOIN kamar k ON k.id = r.kamar_id
+         WHERE r.id = ?'
+    );
+    if ($stBaru) {
+        $stBaru->bind_param('i', $idBaru);
+        $stBaru->execute();
+        $resBaru = $stBaru->get_result();
+        $baru = $resBaru ? ($resBaru->fetch_assoc() ?: null) : null;
+        $stBaru->close();
+    }
 }
+
 $kamar = daftar_kamar();
 page_header('Pemesanan', 'pesan');
 ?>
@@ -89,4 +149,4 @@ page_header('Pemesanan', 'pesan');
   <div class="summary" id="summary">Pilih kamar dan tanggal untuk melihat total biaya.</div>
   <button class="btn gold" type="submit">Pesan sekarang</button>
 </form>
-<?php page_footer();
+<?php page_footer(); ?>

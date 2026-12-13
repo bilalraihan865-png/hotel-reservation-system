@@ -1,7 +1,30 @@
-# Isi sendiri bila kredensial database diubah agar tidak ikut ter-commit:
-# config/database.php
+
+# Environment dan konfigurasi lokal
+.env
+.env.*
+!.env.example
+config/local.php
+
+# File log
+*.log
+logs/
+
+# File sementara
+*.tmp
+*.temp
+
+# File sistem operasi
 .DS_Store
 Thumbs.db
-*.log
+desktop.ini
+
+# File editor
 .vscode/
 .idea/
+
+# File backup
+*.bak
+*.old
+
+# Folder dependency jika digunakan
+/vendor/
