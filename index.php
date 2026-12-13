@@ -1,9 +1,31 @@
 <?php
 require_once __DIR__ . '/includes/functions.php';
+
 $kamar = daftar_kamar();
 $terisi = array_sum(array_column($kamar, 'terisi'));
-$aktif = db()->query("SELECT COUNT(*) FROM reservasi WHERE status='Aktif'")->fetchColumn();
-$terbaru = db()->query("SELECT r.*, k.nomor_kamar FROM reservasi r JOIN kamar k ON k.id=r.kamar_id ORDER BY r.id DESC LIMIT 5")->fetchAll();
+
+$resAktif = db()->query("SELECT COUNT(*) AS jml FROM reservasi WHERE status='Aktif'");
+if (!$resAktif) {
+    error_log('Query hitung reservasi aktif gagal: ' . db()->error);
+    die('Gagal memuat data dashboard.');
+}
+$rowAktif = $resAktif->fetch_assoc();
+$aktif = (int) ($rowAktif['jml'] ?? 0);
+$resAktif->free();
+
+$sqlTerbaru = "SELECT r.*, k.nomor_kamar
+               FROM reservasi r
+               JOIN kamar k ON k.id = r.kamar_id
+               ORDER BY r.id DESC
+               LIMIT 5";
+$resTerbaru = db()->query($sqlTerbaru);
+if (!$resTerbaru) {
+    error_log('Query reservasi terbaru gagal: ' . db()->error);
+    die('Gagal memuat daftar reservasi terbaru.');
+}
+$terbaru = $resTerbaru->fetch_all(MYSQLI_ASSOC);
+$resTerbaru->free();
+
 page_header('Dashboard', 'dashboard');
 ?>
 <section class="hero">
@@ -24,4 +46,4 @@ page_header('Dashboard', 'dashboard');
 <tr><td><?= e($r['nama_tamu']) ?></td><td><?= e($r['nomor_kamar']) ?></td><td><?= tgl($r['check_in']) ?></td><td><?= tgl($r['check_out']) ?></td><td><?= rupiah($r['total_biaya']) ?></td><td><span class="badge <?= $r['status'] === 'Aktif' ? 'ok' : 'bad' ?>"><?= e($r['status']) ?></span></td></tr>
 <?php endforeach; if (!$terbaru): ?><tr><td colspan="6">Belum ada reservasi. Buat pemesanan pertama di halaman Pemesanan.</td></tr><?php endif; ?>
 </table></div>
-<?php page_footer();
+<?php page_footer(); ?>
