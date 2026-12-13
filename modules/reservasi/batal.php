@@ -13,10 +13,10 @@ if ($id <= 0) {
     redirect('/modules/reservasi/');
 }
 
-$pdo = db();
+$mysqli = db();
 
 // Ambil data reservasi dan kamar terlebih dahulu
-$cekSt = $pdo->prepare("
+$cekSt = $mysqli->prepare("
     SELECT
         r.id,
         r.kamar_id,
@@ -33,8 +33,17 @@ $cekSt = $pdo->prepare("
     WHERE r.id = ?
     LIMIT 1
 ");
-$cekSt->execute([$id]);
-$res = $cekSt->fetch();
+if (!$cekSt) {
+    error_log('Prepare cek reservasi gagal: ' . $mysqli->error);
+    flash('error', "Terjadi kesalahan saat memeriksa reservasi #$id.");
+    redirect('/modules/reservasi/');
+}
+
+$cekSt->bind_param('i', $id);
+$cekSt->execute();
+$cekRes = $cekSt->get_result();
+$res = $cekRes ? $cekRes->fetch_assoc() : null;
+$cekSt->close();
 
 if (!$res) {
     flash('error', "Reservasi #$id tidak ditemukan dalam sistem.");
@@ -43,7 +52,7 @@ if (!$res) {
 
 $labelKamar = 'Kamar ' . ($res['nomor_kamar'] ?? '-') . (!empty($res['tipe']) ? ' (' . $res['tipe'] . ')' : '');
 $labelTamu  = (string)($res['nama_tamu'] ?? '-');
-$periode    = tgl((string)$res['check_in']) . ' s.d. ' . tgl((string)$res['check_out']);
+$periode    = tgl((string)($res['check_in'] ?? '')) . ' s.d. ' . tgl((string)($res['check_out'] ?? ''));
 
 // Cegah pembatalan jika status reservasi bukan Aktif
 if (($res['status'] ?? '') !== 'Aktif') {
@@ -129,63 +138,102 @@ if (!$dikonfirmasi) {
 }
 
 // Langkah 2: Eksekusi pembatalan & sinkronisasi status ketersediaan kamar
-try {
-    $pdo->beginTransaction();
+$inTx = false;
 
-    $st = $pdo->prepare("
+try {
+    $mysqli->begin_transaction();
+    $inTx = true;
+
+    $st = $mysqli->prepare("
         UPDATE reservasi
         SET status = 'Dibatalkan', dibatalkan_pada = NOW()
         WHERE id = ? AND status = 'Aktif'
     ");
-    $st->execute([$id]);
+    if (!$st) {
+        throw new RuntimeException('Gagal menyiapkan query update reservasi: ' . $mysqli->error);
+    }
+    $st->bind_param('i', $id);
+    if (!$st->execute()) {
+        throw new RuntimeException('Gagal mengupdate reservasi: ' . $st->error);
+    }
+    $affected = $st->affected_rows;
+    $st->close();
 
-    if ($st->rowCount() !== 1) {
-        $pdo->rollBack();
+    if ($affected !== 1) {
+        $mysqli->rollback();
+        $inTx = false;
         flash(
             'error',
             "Reservasi #$id ($labelKamar) gagal dibatalkan karena statusnya sudah berubah atau telah dibatalkan sebelumnya."
         );
-        $pdo->commit();
     } else {
         $kamarId = (int)$res['kamar_id'];
 
         // Cek apakah kamar masih memiliki reservasi Aktif yang mencakup hari ini
-        $aktifHariIniSt = $pdo->prepare("
-            SELECT COUNT(*)
+        $aktifHariIniSt = $mysqli->prepare("
+            SELECT COUNT(*) AS total
             FROM reservasi
             WHERE kamar_id = ?
               AND status = 'Aktif'
               AND check_in <= CURDATE()
               AND check_out > CURDATE()
         ");
-        $aktifHariIniSt->execute([$kamarId]);
-        $masihTerisiHariIni = ((int)$aktifHariIniSt->fetchColumn()) > 0;
+        if (!$aktifHariIniSt) {
+            throw new RuntimeException('Gagal menyiapkan query cek kamar aktif: ' . $mysqli->error);
+        }
+        $aktifHariIniSt->bind_param('i', $kamarId);
+        $aktifHariIniSt->execute();
+        $resAktif = $aktifHariIniSt->get_result();
+        $rowAktif = $resAktif ? $resAktif->fetch_assoc() : null;
+        $aktifHariIniSt->close();
+
+        $masihTerisiHariIni = ((int)($rowAktif['total'] ?? 0)) > 0;
 
         // Sinkronisasi kolom status kamar jika ada di tabel kamar
-        $colsStmt = $pdo->query("SHOW COLUMNS FROM kamar");
-        $kolomKamar = array_column($colsStmt->fetchAll(), 'Field');
+        $colsStmt = $mysqli->query("SHOW COLUMNS FROM kamar");
+        $kolomKamar = [];
+        if ($colsStmt) {
+            while ($colRow = $colsStmt->fetch_assoc()) {
+                if (!empty($colRow['Field'])) {
+                    $kolomKamar[] = (string)$colRow['Field'];
+                }
+            }
+            $colsStmt->free();
+        }
 
         $statusKamarPesan = $masihTerisiHariIni
             ? 'Kamar masih memiliki reservasi aktif lain pada hari ini (tetap Terisi untuk hari ini, namun kosong pada periode yang dibatalkan).'
             : 'Kamar kini berstatus Tersedia untuk hari ini.';
 
         if (in_array('status_ketersediaan', $kolomKamar, true)) {
-            $updKamar = $pdo->prepare("UPDATE kamar SET status_ketersediaan = ? WHERE id = ?");
-            $updKamar->execute([$masihTerisiHariIni ? 'Terisi' : 'Tersedia', $kamarId]);
+            $statusBaruKamar = $masihTerisiHariIni ? 'Terisi' : 'Tersedia';
+            $updKamar = $mysqli->prepare("UPDATE kamar SET status_ketersediaan = ? WHERE id = ?");
+            if ($updKamar) {
+                $updKamar->bind_param('si', $statusBaruKamar, $kamarId);
+                $updKamar->execute();
+                $updKamar->close();
+            }
         } elseif (in_array('tersedia', $kolomKamar, true)) {
-            $updKamar = $pdo->prepare("UPDATE kamar SET tersedia = ? WHERE id = ?");
-            $updKamar->execute([$masihTerisiHariIni ? 0 : 1, $kamarId]);
+            $tersediaBaru = $masihTerisiHariIni ? 0 : 1;
+            $updKamar = $mysqli->prepare("UPDATE kamar SET tersedia = ? WHERE id = ?");
+            if ($updKamar) {
+                $updKamar->bind_param('ii', $tersediaBaru, $kamarId);
+                $updKamar->execute();
+                $updKamar->close();
+            }
         }
 
-        $pdo->commit();
+        $mysqli->commit();
+        $inTx = false;
         flash(
             'success',
             "Reservasi #$id ($labelKamar - $labelTamu, periode $periode) berhasil diubah menjadi Dibatalkan. $statusKamarPesan"
         );
     }
 } catch (Throwable $ex) {
-    if ($pdo->inTransaction()) {
-        $pdo->rollBack();
+    error_log('Error batal reservasi: ' . $ex->getMessage());
+    if ($inTx) {
+        $mysqli->rollback();
     }
     flash('error', "Terjadi kesalahan sistem saat membatalkan reservasi #$id ($labelKamar). Silakan coba lagi.");
 }
